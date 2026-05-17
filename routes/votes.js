@@ -149,6 +149,7 @@ router.get("/get-all-votes", (req, res) => {
             : 0;
 
         return {
+          pair_id: pair.id,
           option_1: {
             value: pair.option_1_value,
             count: voteData.option_1_count,
@@ -169,7 +170,11 @@ router.get("/get-all-votes", (req, res) => {
         const scoreB = b.winning_percentage * b.total_votes;
         return scoreB - scoreA;
       })
-      .map(({ option_1, option_2 }) => ({ option_1, option_2 }));
+      .map(({ pair_id, option_1, option_2 }) => ({
+        pair_id,
+        option_1,
+        option_2
+      }));
 
     res.json({
       votes: formattedVotes,
