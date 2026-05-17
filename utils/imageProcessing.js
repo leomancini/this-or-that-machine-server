@@ -44,18 +44,38 @@ export const processImage = async (imageUrl, source = "wikipedia") => {
       ? `https:${imageUrl}`
       : imageUrl;
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000); // 10 second timeout
-
-    const response = await fetch(absoluteUrl, {
-      signal: controller.signal,
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
+    const fetchWithTimeout = async (url) => {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
+      try {
+        return await fetch(url, {
+          signal: controller.signal,
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
+          }
+        });
+      } finally {
+        clearTimeout(timeout);
       }
-    });
+    };
 
-    clearTimeout(timeout);
+    let response = await fetchWithTimeout(absoluteUrl);
+
+    // Wikipedia rejects thumbnail requests larger than source (HTTP 400).
+    // Fall back to the original (un-thumbed) URL.
+    if (
+      !response.ok &&
+      response.status === 400 &&
+      absoluteUrl.includes("/thumb/")
+    ) {
+      const originalUrl = absoluteUrl
+        .replace("/thumb/", "/")
+        .replace(/\/\d+px-[^/]+$/, "");
+      if (originalUrl !== absoluteUrl) {
+        response = await fetchWithTimeout(originalUrl);
+      }
+    }
 
     if (!response.ok) {
       throw new Error(`HTTP error! status: ${response.status}`);

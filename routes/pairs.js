@@ -1,6 +1,6 @@
 import express from "express";
 import { z } from "zod";
-import { supabase } from "../config/supabase.js";
+import { db } from "../config/db.js";
 import { generatePairsWithOpenAI } from "../utils/openai.js";
 import {
   transformPairsForDatabase,
@@ -8,7 +8,7 @@ import {
 } from "../utils/pairs.js";
 import { processImage } from "../utils/imageProcessing.js";
 import { getUrlForSource } from "../utils/imageSources.js";
-import { uploadToSupabase } from "../utils/supabaseStorage.js";
+import { saveImageLocal, deleteImageLocal } from "../utils/localStorage.js";
 
 const router = express.Router();
 const RECENT_PAIRS_SIZE = 10;
@@ -25,7 +25,29 @@ const PairsResponseSchema = z.object({
   )
 });
 
-// Helper function to generate pairs
+const recentPairsForPromptStmt = db.prepare(`
+  SELECT type, source, option_1_value, option_2_value
+  FROM pairs ORDER BY created_at DESC LIMIT 100
+`);
+
+const findPairIdStmt = db.prepare(`
+  SELECT id FROM pairs
+  WHERE type = ? AND source = ?
+    AND option_1_value = ? AND option_2_value = ?
+  LIMIT 1
+`);
+
+const updatePairImagesStmt = (cols) =>
+  db.prepare(
+    `UPDATE pairs SET ${cols
+      .map((c) => `${c} = @${c}`)
+      .join(", ")} WHERE id = @id`
+  );
+
+const deletePairStmt = db.prepare("DELETE FROM pairs WHERE id = ?");
+const deletePairsStmt = (ids) =>
+  db.prepare(`DELETE FROM pairs WHERE id IN (${ids.map(() => "?").join(",")})`);
+
 const generatePairs = async (type, count) => {
   const targetCount = parseInt(count);
   let remainingCount = targetCount;
@@ -34,17 +56,7 @@ const generatePairs = async (type, count) => {
   let attempts = 0;
   const MAX_ATTEMPTS = type ? 5 : 3;
 
-  const { data: existingPairs, error: fetchError } = await supabase
-    .from("pairs")
-    .select("type, source, option_1_value, option_2_value")
-    .order("created_at", { ascending: false })
-    .limit(100);
-
-  if (fetchError) {
-    throw fetchError;
-  }
-
-  const samplePairs = existingPairs || [];
+  const samplePairs = recentPairsForPromptStmt.all();
   const randomPairs = samplePairs.sort(() => Math.random() - 0.5).slice(0, 10);
 
   const existingPairsText = randomPairs
@@ -65,18 +77,15 @@ const generatePairs = async (type, count) => {
     const validatedPairs = PairsResponseSchema.parse(event);
     const transformedPairs = transformPairsForDatabase(validatedPairs.pairs);
 
-    const { insertedPairs, duplicatePairs } = await savePairsToDatabase(
-      transformedPairs
-    );
+    const { insertedPairs, duplicatePairs } =
+      savePairsToDatabase(transformedPairs);
 
     allInsertedPairs = [...allInsertedPairs, ...insertedPairs];
     allDuplicatePairs = [...allDuplicatePairs, ...duplicatePairs];
     remainingCount = targetCount - allInsertedPairs.length;
     attempts++;
 
-    if (remainingCount === 0) {
-      break;
-    }
+    if (remainingCount === 0) break;
   }
 
   return {
@@ -86,7 +95,6 @@ const generatePairs = async (type, count) => {
   };
 };
 
-// Helper function to add images to pairs
 const addImagesToPairs = async (pairs) => {
   const results = [];
   const rowsToDelete = [];
@@ -97,25 +105,18 @@ const addImagesToPairs = async (pairs) => {
       let foundImage1 = false;
       let foundImage2 = false;
 
-      // Get the pair ID from the database if not already present
       let pairId = pair.id;
       if (!pairId) {
-        const { data: pairData, error: pairError } = await supabase
-          .from("pairs")
-          .select("id")
-          .eq("type", pair.type)
-          .eq("source", pair.source)
-          .eq("option_1_value", pair.option_1_value)
-          .eq("option_2_value", pair.option_2_value)
-          .single();
-
-        if (pairError) {
-          throw pairError;
-        }
-        pairId = pairData.id;
+        const found = findPairIdStmt.get(
+          pair.type,
+          pair.source,
+          pair.option_1_value,
+          pair.option_2_value
+        );
+        if (!found) throw new Error("Pair not found in DB");
+        pairId = found.id;
       }
 
-      // Add images for option 1
       const url1 = await getUrlForSource(
         pair.source,
         pair.option_1_value,
@@ -128,7 +129,7 @@ const addImagesToPairs = async (pairs) => {
             ? ".png"
             : ".jpg";
           const filename1 = `${String(pairId).padStart(5, "0")}_1${extension1}`;
-          const storedUrl1 = await uploadToSupabase(processedImage1, filename1);
+          const storedUrl1 = saveImageLocal(processedImage1, filename1);
           if (storedUrl1) {
             updates.option_1_url = storedUrl1;
             foundImage1 = true;
@@ -136,7 +137,6 @@ const addImagesToPairs = async (pairs) => {
         }
       }
 
-      // Add images for option 2
       const url2 = await getUrlForSource(
         pair.source,
         pair.option_2_value,
@@ -149,7 +149,7 @@ const addImagesToPairs = async (pairs) => {
             ? ".png"
             : ".jpg";
           const filename2 = `${String(pairId).padStart(5, "0")}_2${extension2}`;
-          const storedUrl2 = await uploadToSupabase(processedImage2, filename2);
+          const storedUrl2 = saveImageLocal(processedImage2, filename2);
           if (storedUrl2) {
             updates.option_2_url = storedUrl2;
             foundImage2 = true;
@@ -158,15 +158,14 @@ const addImagesToPairs = async (pairs) => {
       }
 
       if (Object.keys(updates).length > 0) {
-        const { error: updateError } = await supabase
-          .from("pairs")
-          .update(updates)
-          .eq("id", pairId);
-
-        if (updateError) {
-          results.push({ id: pairId, error: updateError.message });
-        } else {
+        try {
+          updatePairImagesStmt(Object.keys(updates)).run({
+            ...updates,
+            id: pairId
+          });
           results.push({ id: pairId, updates });
+        } catch (updateError) {
+          results.push({ id: pairId, error: updateError.message });
         }
       }
 
@@ -176,20 +175,14 @@ const addImagesToPairs = async (pairs) => {
     } catch (error) {
       console.error(`Error processing pair: ${error.message}`);
       results.push({ id: pair.id, error: error.message });
-      if (pair.id) {
-        rowsToDelete.push(pair.id);
-      }
+      if (pair.id) rowsToDelete.push(pair.id);
     }
   }
 
-  // Delete pairs where we couldn't find images
   if (rowsToDelete.length > 0) {
-    const { error: deleteError } = await supabase
-      .from("pairs")
-      .delete()
-      .in("id", rowsToDelete);
-
-    if (deleteError) {
+    try {
+      deletePairsStmt(rowsToDelete).run(...rowsToDelete);
+    } catch (deleteError) {
       console.error(`Error deleting rows: ${deleteError.message}`);
     }
   }
@@ -197,19 +190,14 @@ const addImagesToPairs = async (pairs) => {
   return {
     updated: results.filter((r) => !r.error).length,
     deleted: rowsToDelete.length,
-    details: {
-      results,
-      deleted: rowsToDelete
-    }
+    details: { results, deleted: rowsToDelete }
   };
 };
 
-// Generate pairs endpoint
 router.get("/generate-pairs", async (req, res) => {
   try {
     const { count = 10 } = req.query;
     const { pairs, duplicates, attempts } = await generatePairs(null, count);
-
     res.json({
       inserted: pairs,
       duplicates,
@@ -228,17 +216,12 @@ router.get("/generate-pairs", async (req, res) => {
   }
 });
 
-// Generate pairs by type endpoint
 router.get("/generate-pairs-by-type", async (req, res) => {
   try {
     const { type, count = 10 } = req.query;
-
-    if (!type) {
-      return res.status(400).json({ error: "type is required" });
-    }
+    if (!type) return res.status(400).json({ error: "type is required" });
 
     const { pairs, duplicates, attempts } = await generatePairs(type, count);
-
     res.json({
       inserted: pairs,
       duplicates,
@@ -257,122 +240,82 @@ router.get("/generate-pairs-by-type", async (req, res) => {
   }
 });
 
-// Get random pair endpoint
-router.get("/get-random-pair", async (req, res) => {
+const countPairsStmt = db.prepare("SELECT COUNT(*) AS c FROM pairs");
+const getPairAtOffsetStmt = db.prepare(`
+  SELECT id, type, source, option_1_value, option_2_value,
+         option_1_url, option_2_url, created_at
+  FROM pairs LIMIT 1 OFFSET ?
+`);
+
+router.get("/get-random-pair", (req, res) => {
   try {
-    const { count, error: countError } = await supabase
-      .from("pairs")
-      .select("*", { count: "exact", head: true });
+    const total = countPairsStmt.get().c;
+    if (total === 0)
+      return res.status(404).json({ error: "No pairs available" });
 
-    if (countError) {
-      throw countError;
-    }
-
-    let randomOffset;
     let data;
     let attempts = 0;
     const MAX_ATTEMPTS = 10;
-
     do {
-      randomOffset = Math.floor(Math.random() * count);
-      const { data: pairData, error } = await supabase
-        .from("pairs")
-        .select(
-          "id, type, source, option_1_value, option_2_value, option_1_url, option_2_url, created_at"
-        )
-        .range(randomOffset, randomOffset)
-        .single();
-
-      if (error) {
-        throw error;
-      }
-
-      data = pairData;
+      const randomOffset = Math.floor(Math.random() * total);
+      data = getPairAtOffsetStmt.get(randomOffset);
       attempts++;
-
-      if (attempts >= MAX_ATTEMPTS) {
-        break;
-      }
-    } while (recentPairs.includes(data.id));
+      if (attempts >= MAX_ATTEMPTS) break;
+    } while (data && recentPairs.includes(data.id));
 
     recentPairs.push(data.id);
-    if (recentPairs.length > RECENT_PAIRS_SIZE) {
-      recentPairs.shift();
-    }
+    if (recentPairs.length > RECENT_PAIRS_SIZE) recentPairs.shift();
 
-    const formattedResponse = {
+    res.json({
       id: data.id,
       type: data.type,
       source: data.source,
       created_at: data.created_at,
       options: [
-        {
-          value: data.option_1_value,
-          url: data.option_1_url
-        },
-        {
-          value: data.option_2_value,
-          url: data.option_2_url
-        }
+        { value: data.option_1_value, url: data.option_1_url },
+        { value: data.option_2_value, url: data.option_2_url }
       ]
-    };
-
-    res.json(formattedResponse);
+    });
   } catch (error) {
     console.error("Error:", error);
     res.status(500).json({ error: "Failed to fetch random pair" });
   }
 });
 
-// Get all pairs endpoint
-router.get("/get-all-pairs", async (req, res) => {
+router.get("/get-all-pairs", (req, res) => {
   try {
     const { type, source, limit = 20, offset = 0 } = req.query;
 
-    let query = supabase
-      .from("pairs")
-      .select("*")
-      .order("created_at", { ascending: false });
-
+    const where = [];
+    const params = [];
     if (type) {
-      query = query.eq("type", type);
+      where.push("type = ?");
+      params.push(type);
     }
-
     if (source) {
-      query = query.eq("source", source);
+      where.push("source = ?");
+      params.push(source);
     }
 
-    query = query.range(
-      parseInt(offset),
-      parseInt(offset) + parseInt(limit) - 1
-    );
+    const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const lim = parseInt(limit);
+    const off = parseInt(offset);
 
-    const { data: pairs, error: pairsError } = await query;
+    const pairs = db
+      .prepare(
+        `SELECT * FROM pairs ${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`
+      )
+      .all(...params, lim, off);
 
-    if (pairsError) {
-      throw pairsError;
-    }
-
-    const pairIds = pairs.map((pair) => pair.id);
-    const { data: votes, error: votesError } = await supabase
-      .from("votes")
-      .select("*");
-
-    if (votesError) {
-      throw votesError;
-    }
-
+    const allVotes = db.prepare("SELECT * FROM votes").all();
     const votesMap = new Map();
-    votes.forEach((vote) => {
-      votesMap.set(vote.pair_id, vote);
-    });
+    allVotes.forEach((v) => votesMap.set(v.pair_id, v));
 
     const formattedData = pairs.map((pair) => {
       const voteData = votesMap.get(pair.id) || {
         option_1_count: 0,
         option_2_count: 0
       };
-
       return {
         id: pair.id,
         type: pair.type,
@@ -400,67 +343,30 @@ router.get("/get-all-pairs", async (req, res) => {
   }
 });
 
-// Delete pair endpoint
-router.delete("/delete-pair", async (req, res) => {
+const getPairUrlsStmt = db.prepare(
+  "SELECT option_1_url, option_2_url FROM pairs WHERE id = ?"
+);
+const deleteVotesByPairStmt = db.prepare("DELETE FROM votes WHERE pair_id = ?");
+
+router.delete("/delete-pair", (req, res) => {
   try {
     const { id } = req.query;
+    if (!id) return res.status(400).json({ error: "Pair ID is required" });
 
-    if (!id) {
-      return res.status(400).json({ error: "Pair ID is required" });
-    }
-
-    const { data: pair, error: pairFetchError } = await supabase
-      .from("pairs")
-      .select("option_1_url, option_2_url")
-      .eq("id", id)
-      .single();
-
-    if (pairFetchError) {
-      console.error(`Error fetching pair: ${pairFetchError.message}`);
-      throw pairFetchError;
-    }
+    const pair = getPairUrlsStmt.get(id);
+    if (!pair) return res.status(404).json({ error: "Pair not found" });
 
     if (pair.option_1_url) {
-      const filename1 = pair.option_1_url.split("/").pop();
-      const { error: deleteImage1Error } = await supabase.storage
-        .from("images")
-        .remove([filename1]);
-
-      if (deleteImage1Error) {
-        console.error(`Error deleting image 1: ${deleteImage1Error.message}`);
-      }
+      const filename = pair.option_1_url.split("/").pop();
+      deleteImageLocal(filename);
     }
-
     if (pair.option_2_url) {
-      const filename2 = pair.option_2_url.split("/").pop();
-      const { error: deleteImage2Error } = await supabase.storage
-        .from("images")
-        .remove([filename2]);
-
-      if (deleteImage2Error) {
-        console.error(`Error deleting image 2: ${deleteImage2Error.message}`);
-      }
+      const filename = pair.option_2_url.split("/").pop();
+      deleteImageLocal(filename);
     }
 
-    const { error: votesError } = await supabase
-      .from("votes")
-      .delete()
-      .eq("pair_id", id);
-
-    if (votesError) {
-      console.error(`Error deleting votes: ${votesError.message}`);
-      throw votesError;
-    }
-
-    const { error: pairError } = await supabase
-      .from("pairs")
-      .delete()
-      .eq("id", id);
-
-    if (pairError) {
-      console.error(`Error deleting pair: ${pairError.message}`);
-      throw pairError;
-    }
+    deleteVotesByPairStmt.run(id);
+    deletePairStmt.run(id);
 
     res.json({
       message: "Pair, associated votes, and images deleted successfully"
@@ -471,49 +377,38 @@ router.delete("/delete-pair", async (req, res) => {
   }
 });
 
-// Get all pair IDs endpoint
-router.get("/get-all-pair-ids", async (req, res) => {
+router.get("/get-all-pair-ids", (req, res) => {
   try {
     const { type, source } = req.query;
-
-    let query = supabase
-      .from("pairs")
-      .select("id")
-      .order("created_at", { ascending: false });
-
+    const where = [];
+    const params = [];
     if (type) {
-      query = query.eq("type", type);
+      where.push("type = ?");
+      params.push(type);
     }
-
     if (source) {
-      query = query.eq("source", source);
+      where.push("source = ?");
+      params.push(source);
     }
-
-    const { data: pairs, error: pairsError } = await query;
-
-    if (pairsError) {
-      throw pairsError;
-    }
-
-    const pairIds = pairs.map((pair) => pair.id);
-    res.json(pairIds);
+    const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const rows = db
+      .prepare(`SELECT id FROM pairs ${whereSql} ORDER BY created_at DESC`)
+      .all(...params);
+    res.json(rows.map((r) => r.id));
   } catch (error) {
     console.error("Error fetching pair IDs:", error);
     res.status(500).json({ error: "Failed to fetch pair IDs" });
   }
 });
 
-// Add images to pairs endpoint
+const pairsMissingImagesStmt = db.prepare(`
+  SELECT * FROM pairs
+  WHERE option_1_url IS NULL OR option_2_url IS NULL
+`);
+
 router.get("/add-images", async (req, res) => {
   try {
-    const { data: pairsWithoutImages, error: fetchError } = await supabase
-      .from("pairs")
-      .select("*")
-      .or("option_1_url.is.null,option_2_url.is.null");
-
-    if (fetchError) {
-      throw fetchError;
-    }
+    const pairsWithoutImages = pairsMissingImagesStmt.all();
 
     if (!pairsWithoutImages || pairsWithoutImages.length === 0) {
       return res.json({ message: "No pairs without images found" });
@@ -531,7 +426,6 @@ router.get("/add-images", async (req, res) => {
   }
 });
 
-// Generate pairs and add images endpoint
 router.get("/generate-pairs-with-images", async (req, res) => {
   try {
     const { count = 10 } = req.query;

@@ -1,6 +1,5 @@
-import { supabase } from "../config/supabase.js";
+import { db } from "../config/db.js";
 
-// Helper function to transform OpenAI response to database format
 export const transformPairsForDatabase = (pairs) => {
   return pairs.map((pair) => ({
     type: pair.type,
@@ -10,46 +9,38 @@ export const transformPairsForDatabase = (pairs) => {
   }));
 };
 
-// Helper function to save pairs to database
-export const savePairsToDatabase = async (pairs) => {
+const findDuplicateStmt = db.prepare(`
+  SELECT id FROM pairs
+  WHERE type = @type
+    AND (
+      (option_1_value = @option_1_value AND option_2_value = @option_2_value)
+      OR (option_1_value = @option_2_value AND option_2_value = @option_1_value)
+    )
+  LIMIT 1
+`);
+
+const insertPairStmt = db.prepare(`
+  INSERT INTO pairs (type, source, option_1_value, option_2_value, created_at)
+  VALUES (@type, @source, @option_1_value, @option_2_value, @created_at)
+`);
+
+export const savePairsToDatabase = (pairs) => {
   const insertedPairs = [];
   const duplicatePairs = [];
 
   for (const pair of pairs) {
-    // Check if pair already exists in any direction
-    const { data: existingPairs, error: checkError } = await supabase
-      .from("pairs")
-      .select("id")
-      .eq("type", pair.type)
-      .or(
-        `and(option_1_value.eq.${pair.option_1_value},option_2_value.eq.${pair.option_2_value}),` +
-          `and(option_1_value.eq.${pair.option_2_value},option_2_value.eq.${pair.option_1_value})`
-      );
-
-    if (checkError) {
-      throw checkError;
-    }
-
-    if (existingPairs && existingPairs.length > 0) {
+    const existing = findDuplicateStmt.get(pair);
+    if (existing) {
       duplicatePairs.push(pair);
       continue;
     }
 
-    const { data, error } = await supabase.from("pairs").insert([
-      {
-        type: pair.type,
-        source: pair.source,
-        option_1_value: pair.option_1_value,
-        option_2_value: pair.option_2_value,
-        created_at: new Date().toISOString()
-      }
-    ]);
+    const result = insertPairStmt.run({
+      ...pair,
+      created_at: new Date().toISOString()
+    });
 
-    if (error) {
-      throw error;
-    }
-
-    insertedPairs.push(pair);
+    insertedPairs.push({ ...pair, id: result.lastInsertRowid });
   }
 
   return { insertedPairs, duplicatePairs };

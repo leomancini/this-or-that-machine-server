@@ -5,12 +5,15 @@
   "main": "server.js",
   "type": "module",
   "scripts": {
-    "start": "node /home/leo/services/this-or-that-machine-server/server.js"
+    "start": "node /home/leo/services/this-or-that-machine-server/server.js",
+    "dev": "node server.js",
+    "seed": "node scripts/seed.js",
+    "backfill-images": "node scripts/backfill-images.js"
   },
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "@supabase/supabase-js": "^2.49.4",
+    "better-sqlite3": "^11.7.0",
     "canvas": "^3.1.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
@@ -21,6 +24,7 @@
     "path": "^0.12.7",
     "sharp": "^0.33.5",
     "url": "^0.11.3",
-    "zod": "^3.24.2"
+    "zod": "^3.24.2",
+    "ws": "^8.18.0"
   }
 }
