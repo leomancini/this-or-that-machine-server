@@ -1,5 +1,5 @@
 import OpenAI from "openai";
-import VALID_TYPE_SOURCE_COMBINATIONS from "../config/types.json" assert { type: "json" };
+import VALID_TYPE_SOURCE_COMBINATIONS from "../config/types.json" with { type: "json" };
 
 const openai = new OpenAI();
 

@@ -1,6 +1,6 @@
 import express from "express";
 import { db } from "../config/db.js";
-import VALID_TYPE_SOURCE_COMBINATIONS from "../config/types.json" assert { type: "json" };
+import VALID_TYPE_SOURCE_COMBINATIONS from "../config/types.json" with { type: "json" };
 
 const router = express.Router();
 
