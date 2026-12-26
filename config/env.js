@@ -20,7 +20,7 @@ let parsedEnv;
 try {
   parsedEnv = envSchema.parse(process.env);
 } catch (error) {
-  console.error("❌ Invalid environment variables:", error.errors);
+  console.error("❌ Invalid environment variables:", error.issues);
   process.exit(1);
 }
 

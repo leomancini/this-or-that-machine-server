@@ -209,7 +209,7 @@ router.get("/generate-pairs", async (req, res) => {
     if (error instanceof z.ZodError) {
       res
         .status(400)
-        .json({ error: "Invalid response format", details: error.errors });
+        .json({ error: "Invalid response format", details: error.issues });
     } else {
       res.status(500).json({ error: "Failed to generate pairs" });
     }
@@ -233,7 +233,7 @@ router.get("/generate-pairs-by-type", async (req, res) => {
     if (error instanceof z.ZodError) {
       res
         .status(400)
-        .json({ error: "Invalid response format", details: error.errors });
+        .json({ error: "Invalid response format", details: error.issues });
     } else {
       res.status(500).json({ error: "Failed to generate pairs" });
     }
@@ -444,7 +444,7 @@ router.get("/generate-pairs-with-images", async (req, res) => {
     if (error instanceof z.ZodError) {
       res
         .status(400)
-        .json({ error: "Invalid response format", details: error.errors });
+        .json({ error: "Invalid response format", details: error.issues });
     } else {
       res.status(500).json({ error: "Failed to generate pairs with images" });
     }
