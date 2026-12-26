@@ -13,6 +13,7 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
     "better-sqlite3": "^11.7.0",
     "canvas": "^3.1.0",
     "cors": "^2.8.5",
@@ -20,7 +21,6 @@
     "express": "^4.19.2",
     "node-abort-controller": "^3.1.1",
     "node-fetch": "^2.7.0",
-    "openai": "^7.82.1",
     "path": "^0.12.7",
     "sharp": "^0.35.6",
     "url": "^0.11.3",

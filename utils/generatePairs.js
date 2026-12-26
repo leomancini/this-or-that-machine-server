@@ -1,10 +1,8 @@
-import OpenAI from "openai";
+import { askClaude } from "./claude.js";
 import VALID_TYPE_SOURCE_COMBINATIONS from "../config/types.json" with { type: "json" };
 
-const openai = new OpenAI();
-
-// Helper function to generate pairs using OpenAI
-export const generatePairsWithOpenAI = async (
+// Asks Claude for new pairs, as { pairs: [...] }
+export const generatePairsWithClaude = async (
   type,
   existingPairs,
   duplicatePairs = [],
@@ -115,55 +113,35 @@ ${
     : ""
 }`;
 
-  const response = await openai.responses.create({
-    model: "gpt-4o",
-    input: [
-      {
-        role: "user",
-        content: `${prompt}
+  return askClaude({
+    prompt: `${prompt}
 
 Here are some example pairs from the database to help you understand the format and avoid generating similar pairs:
 ${existingPairs}${duplicatePairsText}
 
-Note: The system will automatically check for duplicates before saving any new pairs.`
-      }
-    ],
-    text: {
-      format: {
-        type: "json_schema",
-        name: "pairs",
-        schema: {
-          type: "object",
-          properties: {
-            pairs: {
-              type: "array",
-              items: {
-                type: "object",
-                properties: {
-                  type: {
-                    type: "string"
-                  },
-                  source: {
-                    type: "string"
-                  },
-                  option_1: {
-                    type: "string"
-                  },
-                  option_2: {
-                    type: "string"
-                  }
-                },
-                required: ["type", "source", "option_1", "option_2"],
-                additionalProperties: false
-              }
-            }
-          },
-          required: ["pairs"],
-          additionalProperties: false
-        }
+Note: The system will automatically check for duplicates before saving any new pairs.`,
+    schema: pairsSchema
+  });
+};
+
+const pairsSchema = {
+  type: "object",
+  properties: {
+    pairs: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          type: { type: "string" },
+          source: { type: "string" },
+          option_1: { type: "string" },
+          option_2: { type: "string" }
+        },
+        required: ["type", "source", "option_1", "option_2"],
+        additionalProperties: false
       }
     }
-  });
-
-  return response;
+  },
+  required: ["pairs"],
+  additionalProperties: false
 };

@@ -5,7 +5,7 @@ dotenv.config();
 
 const envSchema = z.object({
   APP_API_KEY: z.string(),
-  OPENAI_API_KEY: z.string(),
+  ANTHROPIC_API_KEY: z.string(),
   UNSPLASH_ACCESS_KEY: z.string(),
   LOGO_DEV_PUBLISHABLE_KEY: z.string(),
   LOGO_DEV_SECRET_KEY: z.string(),
@@ -26,7 +26,7 @@ try {
 
 export const {
   APP_API_KEY,
-  OPENAI_API_KEY,
+  ANTHROPIC_API_KEY,
   UNSPLASH_ACCESS_KEY,
   LOGO_DEV_PUBLISHABLE_KEY,
   LOGO_DEV_SECRET_KEY,

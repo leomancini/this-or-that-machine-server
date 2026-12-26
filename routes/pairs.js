@@ -1,7 +1,7 @@
 import express from "express";
 import { z } from "zod";
 import { db } from "../config/db.js";
-import { generatePairsWithOpenAI } from "../utils/openai.js";
+import { generatePairsWithClaude } from "../utils/generatePairs.js";
 import {
   transformPairsForDatabase,
   savePairsToDatabase
@@ -67,14 +67,13 @@ const generatePairs = async (type, count) => {
     .join("\n");
 
   while (remainingCount > 0 && attempts < MAX_ATTEMPTS) {
-    const response = await generatePairsWithOpenAI(
+    const response = await generatePairsWithClaude(
       type,
       existingPairsText,
       allDuplicatePairs,
       { count: remainingCount }
     );
-    const event = JSON.parse(response.output_text);
-    const validatedPairs = PairsResponseSchema.parse(event);
+    const validatedPairs = PairsResponseSchema.parse(response);
     const transformedPairs = transformPairsForDatabase(validatedPairs.pairs);
 
     const { insertedPairs, duplicatePairs } =
